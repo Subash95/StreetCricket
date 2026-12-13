@@ -452,6 +452,8 @@ fun PlayersScr(st: Store, pad: PaddingValues, open: (String) -> Unit) {
     Page(pad) {
         Tx("Players", 24, b = true)
         Tx("Your reusable player database. Tap for career stats, long-press for options.", 13, MUT)
+        val ver = remember { try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "?" } catch (e: Exception) { "?" } }
+        Tx("App version $ver", 11, MUT)
         Spacer(Modifier.height(10.dp))
         Pane {
             OutlinedTextField(nm, { nm = it }, Modifier.fillMaxWidth(), placeholder = { Text("New player name") }, singleLine = true)
