@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Street Cricket</title>
+<meta name="claude:search" content="A street cricket scorer that runs in the browser. Add players, score matches ball by ball, keep career runs from a notebook, and see batting and bowling leaderboards. Works like the Street Cricket Android app and uses the same backup text. Also called a cricket scorebook.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#f3f1e8;--card:#fffdf6;--ink:#17231b;--mut:#5d6b61;--line:#d8d4c2;--acc:#15803d;--onacc:#fff;--amb:#b45309;--bad:#b91c1c;--okbg:#dcf3e2;--btn:#e7e3d1;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0a110e;--card:#121d18;--ink:#e9f5ee;--mut:#86a094;--line:#21352c;--acc:#22c55e;--onacc:#04170c;--amb:#f59e0b;--bad:#ef4444;--okbg:#12301d;--btn:#1a2b24;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#0a110e;--card:#121d18;--ink:#e9f5ee;--mut:#86a094;--line:#21352c;--acc:#22c55e;--onacc:#04170c;--amb:#f59e0b;--bad:#ef4444;--okbg:#12301d;--btn:#1a2b24;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
+main{max-width:640px;margin:0 auto;padding:14px 14px 96px}
+h1{font:700 26px/1.2 Georgia,serif;margin:4px 0 8px}h2{font:700 20px/1.3 Georgia,serif;margin:14px 0 6px}
+small,.m{color:var(--mut);font-size:13px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin:0 0 10px}
+.ok{background:var(--okbg)}.score{font:700 40px/1.1 Georgia,serif;color:var(--acc)}
+button{font:600 15px inherit;font-family:inherit;border:0;border-radius:12px;padding:11px 14px;margin:4px 6px 4px 0;cursor:pointer;background:var(--acc);color:var(--onacc)}
+button.alt{background:var(--btn);color:var(--ink)}button.bad{background:var(--bad);color:#fff}button:disabled{opacity:.4;cursor:default}
+button.run{min-width:52px;font-size:20px;padding:14px 0;width:calc(25% - 6px)}
+button.fl{width:100%;margin:6px 0}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid var(--amb);outline-offset:2px}
+input,select,textarea{font:16px inherit;font-family:inherit;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:9px;max-width:100%;box-sizing:border-box}
+input[type=text],input[type=number],textarea{width:100%;margin:4px 0}
+textarea{min-height:140px;font:13px ui-monospace,Menlo,monospace}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.row>*{flex:1}.sp{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.chip{display:inline-block;min-width:30px;text-align:center;padding:4px 8px;margin:2px;border-radius:99px;background:var(--btn);font-weight:700}
+.chip.f{background:var(--acc);color:var(--onacc)}.chip.w{background:var(--bad);color:#fff}.chip.wd{background:var(--amb);color:#000}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}.tiles div{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px}
+.tiles b{display:block;font-size:20px;color:var(--acc)}
+.sc{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}th,td{padding:5px 6px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--mut);font-weight:600}td:first-child,th:first-child{text-align:left}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom,0px)}
+nav button{flex:1;margin:0;border-radius:0;background:none;color:var(--mut);padding:12px 4px}nav button.on{color:var(--acc);box-shadow:inset 0 3px var(--acc)}
+.ov{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px;z-index:5}.ov .box{max-width:520px;width:100%;max-height:85vh;overflow:auto;margin:0}
+.big{color:var(--acc);font-weight:700;font-size:20px}.w .big,.big.w{color:var(--amb)}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+const $=id=>document.getElementById(id), esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const uid=()=>Math.random().toString(36).slice(2,10), ovs=l=>Math.floor(l/6)+'.'+(l%6), bt=(f,n)=>(f+n)%2;
+const OPK=['m','inns','outs','runs','balls','hs','f','x','wk','bruns','bw','br'];
+const DT={catch:'Catch',bowled:'Bowled',hit:'Hit Wicket',oog:'Out of Ground'};
+let D=(()=>{try{const o=JSON.parse(localStorage.getItem('cricket'));if(o&&Array.isArray(o.players)&&Array.isArray(o.matches))return o}catch(e){}return{v:2,players:[],matches:[]}})();
+const save=()=>{try{localStorage.setItem('cricket',JSON.stringify(D))}catch(e){}};
+const S={tab:0,st:0,mid:null,modal:null,msg:'',del:null,su:{ta:'Team A',tb:'Team B',ov:6,mw:11,first:0,as:{}}};
+const P=id=>D.players.find(p=>p.id==id), name=id=>(P(id)||{n:'?'}).n;
+
+/* ---- scoring engine: same rules as the Android app (one-end batting) ---- */
+function calc(m,n){
+  const B=m.lineup[n].map(id=>({id,runs:0,balls:0,f4:0,f6:0,out:null})), mw=Math.min(m.maxW,B.length);
+  const tg=n==1?calc(m,0).runs+1:0, lim=m.overs*6, add=(o,k,v)=>o[k]=(o[k]||0)+v;
+  let i=0,legal=0,runs=0,w=0,ex=0,over=[];const bw={},br={},bb={};
+  const fin=()=>legal>=lim||w>=mw||i>=B.length||(n==1&&runs>=tg);
+  for(const e of m.ev[n]){
+    if(fin())break;
+    if(e.k=='sw'){const q=B.findIndex((x,j)=>j>i&&x.id==e.p);if(q>=0)[B[i],B[q]]=[B[q],B[i]];continue}
+    if(e.k=='mv'){const q=B.findIndex((x,j)=>j>i&&x.id==e.p);if(q>=0){const t=q+(e.d||0);if(t>i&&t<B.length)[B[q],B[t]]=[B[t],B[q]]}continue}
+    const b=B[i];
+    if(e.k=='wd'){runs++;ex++;add(br,e.b,1);over.push(['Wd','wd'])}
+    else if(e.k=='r'){b.runs+=e.r;b.balls++;if(e.r==4)b.f4++;if(e.r==6)b.f6++;runs+=e.r;legal++;add(br,e.b,e.r);add(bb,e.b,1);over.push([e.r,e.r>=4?'f':''])}
+    else{b.balls++;legal++;b.out=e;add(bb,e.b,1);add(bw,e.b,1);w++;i++;over.push(['W','w'])}
+    if(e.k!='wd'&&legal%6==0)over=[];
+  }
+  return{P:B,i,legal,runs,w,ex,done:fin(),over,bw,br,bb,tg,mw,lim};
+}
+function push(m,e){const n=m.inn,s=calc(m,n);if(s.done||!m.bowler)return;
+  m.ev[n].push({k:e.k,r:e.r||0,b:m.bowler,t:e.t||'',f:e.f||'',p:'',d:0});
+  const t=calc(m,n);if(t.done){if(n==1)m.status='done'}else if(e.k!='wd'&&t.legal%6==0)m.bowler='';save()}
+function undo(m){if(m.inn==1&&!m.ev[1].length)m.inn=0;const a=m.ev[m.inn];if(!a.length)return;m.bowler=a.pop().b;m.status='live';save()}
+function dis(e){const b=name(e.b);return e.t=='catch'?'c '+(e.f?name(e.f):'—')+' b '+b:e.t=='bowled'?'b '+b:e.t=='hit'?'hit wicket b '+b:'out of ground b '+b}
+function result(m){const a=calc(m,0),b=calc(m,1),t0=m.tn[bt(m.first,0)],t1=m.tn[bt(m.first,1)];
+  return b.runs>a.runs?`${t1} won by ${b.mw-b.w} wicket${b.mw-b.w==1?'':'s'}`:a.runs>b.runs?`${t0} won by ${a.runs-b.runs} runs`:'Match tied'}
+const hasBalls=m=>m.ev[0].length||m.ev[1].length;
+
+/* ---- career stats: notebook totals + matches; a common player counts only the best innings ---- */
+function career(ms){
+  const T={},get=id=>T[id]||(T[id]={id,m:0,inns:0,outs:0,runs:0,balls:0,f4:0,f6:0,hs:0,wk:0,bruns:0,bballs:0,bestW:-1,bestR:0});
+  for(const p of D.players){const q=p.op;if(!q)continue;const s=get(p.id);
+    s.m+=q.m;s.inns+=q.inns;s.outs+=q.outs;s.runs+=q.runs;s.balls+=q.balls;s.f4+=q.f;s.f6+=q.x;s.hs=Math.max(s.hs,q.hs);s.wk+=q.wk;s.bruns+=q.bruns;if(q.bw>0){s.bestW=q.bw;s.bestR=q.br}}
+  for(const m of [...ms].sort((a,b)=>a.date-b.date)){
+    if(!hasBalls(m))continue;const I=[calc(m,0),calc(m,1)];
+    for(const id of new Set([...m.lineup[0],...m.lineup[1]])){
+      const s=get(id);s.m++;const C=(m.commons||[]).includes(id);
+      const R=I.map(x=>({p:x.P.find(q=>q.id==id),w:x.bw[id]||0,x:x.br[id]||0,bl:x.bb[id]||0}));
+      const bat=R.filter(r=>r.p&&(r.p.balls>0||r.p.out)),bwl=R.filter(r=>r.bl>0||r.w>0);
+      const uB=C?(bat.length?[bat.reduce((a,b)=>b.p.runs>a.p.runs?b:a)]:[]):R.filter(r=>r.p);
+      const uW=C?(bwl.length?[[...bwl].sort((a,b)=>b.w-a.w||a.x-b.x)[0]]:[]):R;
+      for(const r of uB){const p=r.p;if(p.balls>0||p.out){s.inns++;s.hs=Math.max(s.hs,p.runs)}if(p.out)s.outs++;s.runs+=p.runs;s.balls+=p.balls;s.f4+=p.f4;s.f6+=p.f6}
+      for(const r of uW){s.wk+=r.w;s.bruns+=r.x;s.bballs+=r.bl;if((r.bl>0||r.w>0)&&(r.w>s.bestW||(r.w==s.bestW&&r.x<s.bestR))){s.bestW=r.w;s.bestR=r.x}}
+    }
+  }
+  return T;
+}
+function rank(rows,key){const o=[];rows.forEach((r,i)=>o.push({rk:i>0&&key(rows[i-1])==key(r)?o[i-1].rk:i+1,s:r}));return o}
+const blank=id=>({id,m:0,inns:0,outs:0,runs:0,balls:0,f4:0,f6:0,hs:0,wk:0,bruns:0,bballs:0,bestW:-1,bestR:0});
+
+/* ---- backup / restore (all-or-nothing, same format as the app) ---- */
+const backup=()=>JSON.stringify({v:2,players:D.players.map(p=>({id:p.id,n:p.n,c:!!p.c,...(p.op?{op:p.op}:{})})),teams:[],commons:[],matches:D.matches});
+function restore(text){
+  const bad=()=>{throw new Error('bad')},o=JSON.parse(text.trim());if(!Array.isArray(o.players)||!Array.isArray(o.matches))bad();
+  const map={},fresh=[],fill=[],lc=s=>s.toLowerCase();
+  for(const p of o.players){const n=String(p.n||'').trim();if(!p.id||!n)bad();const q=p.op;if(q&&!OPK.every(k=>Number.isInteger(q[k])&&q[k]>=0))bad();
+    const e=D.players.find(x=>lc(x.n)==lc(n))||fresh.find(x=>lc(x.n)==lc(n));
+    if(e){map[p.id]=e.id;if(!e.op&&q&&!fill.some(f=>f[0]==e))fill.push([e,q])}else{const np={id:uid(),n,c:!!p.c};if(q)np.op=q;fresh.push(np);map[p.id]=np.id}}
+  const r=x=>!x?'':(map[x]||bad()),add=[];
+  for(const m0 of o.matches){if(D.matches.some(m=>m.id==m0.id)||add.some(m=>m.id==m0.id))continue;
+    const m=JSON.parse(JSON.stringify(m0));
+    if(!(m.id&&m.tn&&m.tn.length==2&&m.teams&&m.teams.length==2&&m.lineup&&m.lineup.length==2&&m.ev&&m.ev.length==2&&(m.first==0||m.first==1)&&m.overs>0&&m.maxW>0))bad();
+    m.commons=(m.commons||[]).map(r);m.teams=m.teams.map(l=>l.map(r));m.lineup=m.lineup.map(l=>l.map(r));
+    m.ev=m.ev.map(l=>l.map(e=>{if(!['r','wd','w','sw','mv'].includes(e.k))bad();return{k:e.k,r:e.r||0,b:r(e.b),t:e.t||'',f:r(e.f),p:r(e.p),d:e.d||0}}));
+    m.bowler=r(m.bowler);m.inn=m.inn|0;m.status=m.status=='done'?'done':'live';add.push(m)}
+  D.players.push(...fresh);fill.forEach(([p,q])=>p.op=q);D.matches.push(...add);save();return add.length;
+}
+
+/* ---- views ---- */
+const tiles=a=>`<div class="tiles">${a.map(([l,v])=>`<div><small>${l}</small><b>${v}</b></div>`).join('')}</div>`;
+function card(m){let h='';
+  for(let n=0;n<2;n++){if(n==1&&m.inn==0)continue;const s=calc(m,n);
+    h+=`<div class="box"><div class="sp"><b>${esc(m.tn[bt(m.first,n)])} batting</b><span class="big">${s.runs}/${s.w}</span></div><div class="sc"><table><tr><th>Batter</th><th>R</th><th>B</th><th>4s</th><th>6s</th></tr>`+
+    s.P.map((p,j)=>{const sub=p.out?dis(p.out):j<s.i?'not out':j==s.i?(s.done?'not out':'batting'):'did not bat';
+      return `<tr><td>${esc(name(p.id))}${(m.commons||[]).includes(p.id)?' (C)':''}<br><small>${esc(sub)}</small></td><td><b>${p.runs}</b></td><td>${p.balls}</td><td>${p.f4}</td><td>${p.f6}</td></tr>`}).join('')+
+    `</table></div><small>Extras (wides): ${s.ex}</small>`;
+    const bl=[...new Set([...Object.keys(s.bb),...Object.keys(s.br)])].sort((a,b)=>(s.bw[b]||0)-(s.bw[a]||0)||(s.br[a]||0)-(s.br[b]||0));
+    if(bl.length)h+=`<div class="sc"><table><tr><th>Bowler</th><th>O</th><th>R</th><th>W</th></tr>`+bl.map(id=>`<tr><td>${esc(name(id))}</td><td>${ovs(s.bb[id]||0)}</td><td>${s.br[id]||0}</td><td><b>${s.bw[id]||0}</b></td></tr>`).join('')+'</table></div>';
+    h+='</div>'}
+  return h}
+
+function vMatch(m){
+  const n=m.inn,s=calc(m,n),fl=m.lineup[1-n];
+  let h=`<button class="alt" data-a="back">← Back</button><h2>${esc(m.tn[0])} vs ${esc(m.tn[1])}</h2>`;
+  if(m.status=='done'||(n==1&&s.done)){m.status='done';return h+`<div class="box ok"><b>${esc(result(m))}</b></div>`+card(m)+`<button class="alt" data-a="undo">Undo last ball</button>`}
+  h+=`<div class="box"><small>${esc(m.tn[bt(m.first,n)])} batting · innings ${n+1}</small><div class="score">${s.runs}/${s.w} <small>(${ovs(s.legal)}/${m.overs} ov)</small></div>`;
+  if(n==1)h+=`<div>Target ${s.tg}: need ${Math.max(0,s.tg-s.runs)} from ${s.lim-s.legal} balls</div>`;
+  h+='</div>';
+  if(s.done){return h+`<div class="box">Innings over. ${esc(m.tn[bt(m.first,1)])} need ${s.runs+1} to win.</div><button data-a="inn2">Start 2nd innings</button><button class="alt" data-a="undo">Undo last ball</button>`+card(m)}
+  const c=s.P[s.i];
+  h+=`<div class="box"><div class="sp"><span>Batter: <b>${esc(name(c.id))}</b></span><span>${c.runs} (${c.balls})</span></div>
+  <div>${s.over.map(([l,k])=>`<span class="chip ${k}">${l}</span>`).join('')||'<small>New over</small>'}</div>
+  <label class="m">Bowler</label><select data-c="bowler" style="width:100%">${m.bowler?'':'<option value="">Choose bowler for this over…</option>'}${fl.map(id=>`<option value="${id}" ${id==m.bowler?'selected':''}>${esc(name(id))}</option>`).join('')}</select></div>`;
+  const d=m.bowler?'':'disabled';
+  h+='<div class="row" style="gap:0">'+[0,1,2,3,4,5,6].map(r=>`<button class="run" data-a="run" data-r="${r}" ${d}>${r}</button>`).join('')+`<button class="run alt" data-a="wd" ${d}>Wd</button></div>`;
+  h+=`<div class="box" style="margin-top:8px"><div class="row"><select id="wt">${Object.entries(DT).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select><select id="wf"><option value="">Fielder (catch)</option>${fl.map(id=>`<option value="${id}">${esc(name(id))}</option>`).join('')}</select></div><button class="bad fl" data-a="wk" ${d}>Wicket</button></div><button class="alt" data-a="undo">Undo last ball</button>`;
+  return h}
+
+function vPlay(){
+  const live=D.matches.filter(m=>m.status!='done'),u=S.su;
+  let h='<h1>🏏 Street Cricket</h1>';
+  if(live.length)h+=live.map(m=>`<div class="box ok sp"><span>Live: <b>${esc(m.tn[0])} vs ${esc(m.tn[1])}</b></span><button data-a="open" data-id="${m.id}">Continue</button></div>`).join('');
+  if(!D.players.length)return h+'<div class="box">Add players in the Players tab first, then come back to start a match.</div>';
+  h+=`<h2>New match</h2><div class="box"><div class="row"><input type="text" data-s="ta" value="${esc(u.ta)}" aria-label="Team A name"><input type="text" data-s="tb" value="${esc(u.tb)}" aria-label="Team B name"></div>
+  <div class="row"><label>Overs<input type="number" min="1" data-s="ov" value="${u.ov}"></label><label>Max wickets<input type="number" min="1" data-s="mw" value="${u.mw}"></label></div>
+  <label class="m">Batting first</label><select data-c="first" style="width:100%"><option value="0" ${u.first==0?'selected':''}>${esc(u.ta)}</option><option value="1" ${u.first==1?'selected':''}>${esc(u.tb)}</option></select></div>
+  <div class="box"><b>Pick teams</b>`+[...D.players].sort((a,b)=>a.n.localeCompare(b.n)).map(p=>{const v=u.as[p.id]??(p.c?'C':'');
+    return `<div class="sp" style="margin:6px 0"><span>${esc(p.n)}</span><select data-c="as" data-id="${p.id}"><option value="">Not playing</option><option value="A" ${v=='A'?'selected':''}>${esc(u.ta)}</option><option value="B" ${v=='B'?'selected':''}>${esc(u.tb)}</option><option value="C" ${v=='C'?'selected':''}>Common (both)</option></select></div>`}).join('')+
+  `</div><button class="fl" data-a="start">Start match</button>`;
+  return h}
+
+function vPlayers(){
+  const T=career(D.matches);
+  let h=`<h1>Players</h1><div class="box"><input type="text" id="pn" placeholder="New player name" aria-label="New player name"><label><input type="checkbox" id="pc"> Common player</label><button data-a="addp">Add</button></div>
+  <div class="row"><button class="alt" data-a="bk">📤 Backup</button><button class="alt" data-a="rs">📥 Restore</button></div><p class="m">${D.players.length} players</p>`;
+  return h+[...D.players].sort((a,b)=>a.n.localeCompare(b.n)).map(p=>{const s=T[p.id];
+    return `<div class="box"><div class="sp"><b>${esc(p.n)}</b>${p.c?'<span class="chip wd">COMMON</span>':''}</div><div class="m">${s?`${s.m} matches · ${s.runs} runs · ${s.wk} wkts`:'No matches yet'}</div>
+    ${p.op?`<div class="m" style="color:var(--acc)">Notebook runs: ${p.op.runs} (locked, new runs are added on top)</div>`:`<button class="alt" data-a="nb" data-id="${p.id}">📝 Add notebook runs</button>`}
+    <button class="alt" data-a="com" data-id="${p.id}">${p.c?'Make normal':'Make common'}</button><button class="alt" data-a="delp" data-id="${p.id}">Delete</button></div>`}).join('')}
+
+function vStats(){
+  const today=new Date().toDateString(),ms=S.st==0?D.matches.filter(m=>new Date(m.date).toDateString()==today):D.matches;
+  const T=career(ms),all=D.players.map(p=>T[p.id]||blank(p.id));
+  let h='<h1>Statistics</h1><div class="row">'+['Today','All time','Batting','Bowling'].map((l,i)=>`<button class="${S.st==i?'':'alt'}" data-a="stab" data-i="${i}">${l}</button>`).join('')+'</div>';
+  if(S.st<2){let wd=0,mt=0;for(const m of ms)if(hasBalls(m)){mt++;wd+=calc(m,0).ex+calc(m,1).ex}
+    const sum=k=>all.reduce((a,s)=>a+s[k],0),hs=all.reduce((a,s)=>s.hs>a.hs?s:a,{hs:0}),bb=all.reduce((a,s)=>s.bestW>0&&(s.bestW>a.bestW||(s.bestW==a.bestW&&s.bestR<a.bestR))?s:a,{bestW:0,bestR:0});
+    h+=tiles([[S.st?'Matches played':'Matches today',mt],['Total runs',sum('runs')],['Total wickets',sum('wk')],['Total wides',wd],['Highest score',hs.id?`${hs.hs} (${esc(name(hs.id))})`:'—'],['Best bowling',bb.id?`${bb.bestW}/${bb.bestR} (${esc(name(bb.id))})`:'—'],['Fours',sum('f4')],['Sixes',sum('f6')]]);
+    h+=S.st?'<p class="m">Totals are added up per player, so a common player is never counted twice.</p>':''}
+  if(S.st==2){h+='<p class="m">All players ranked by total career runs (notebook + recorded matches).</p>';
+    h+=rank([...all].sort((a,b)=>b.runs-a.runs||name(a.id).localeCompare(name(b.id))),s=>s.runs).map(({rk,s})=>{const nb=(P(s.id)||{}).op;
+      return `<div class="box"><div class="sp"><b>${rk}. ${esc(name(s.id))}</b><span class="big">${s.runs}</span></div>${nb?`<div class="m" style="color:var(--acc)">Notebook ${nb.runs} + new ${s.runs-nb.runs}</div>`:''}<div class="m">${s.m} matches · ${s.inns} inns · HS ${s.hs} · Avg ${s.outs?(s.runs/s.outs).toFixed(1):s.runs?s.runs+'*':'—'} · SR ${s.balls?(s.runs*100/s.balls).toFixed(1):'—'}</div></div>`}).join('')}
+  if(S.st==3){const hb=s=>s.bballs>0||s.wk>0||s.bruns>0;h+='<p class="m">All players ranked by wickets; fewer runs conceded breaks ties. Bowling starts from recorded matches.</p>';
+    h+=rank([...all].sort((a,b)=>b.wk-a.wk||hb(b)-hb(a)||a.bruns-b.bruns||name(a.id).localeCompare(name(b.id))),s=>s.wk+'|'+hb(s)+'|'+s.bruns).map(({rk,s})=>
+      `<div class="box"><div class="sp"><b>${rk}. ${esc(name(s.id))}</b><span class="big w">${s.wk}</span></div><div class="m">${s.m} matches · ${ovs(s.bballs)} ov · ${s.bruns} runs · Best ${s.bestW>=0?s.bestW+'/'+s.bestR:'—'} · Econ ${s.bballs?(s.bruns*6/s.bballs).toFixed(1):'—'}</div></div>`).join('')}
+  return h}
+
+function vHist(){
+  let h='<h1>History</h1>';if(!D.matches.length)return h+'<div class="box">No matches yet.</div>';
+  return h+[...D.matches].sort((a,b)=>b.date-a.date).map(m=>`<div class="box"><b>${esc(m.tn[0])} vs ${esc(m.tn[1])}</b><div class="m">${new Date(m.date).toLocaleString()} · ${m.overs} overs</div><div>${m.status=='done'?esc(result(m)):'In progress'}</div>
+    <button data-a="open" data-id="${m.id}">${m.status=='done'?'Scorecard':'Continue'}</button><button class="${S.del==m.id?'bad':'alt'}" data-a="delm" data-id="${m.id}">${S.del==m.id?'Tap again to delete':'Delete'}</button></div>`).join('')}
+
+function vModal(){const k=S.modal;if(!k)return'';let b='';
+  if(k.t=='nb')b=`<b>Notebook runs · ${esc(name(k.id))}</b><p class="m">One-time entry of career runs from your notebook. It cannot be edited afterwards; runs from new matches are added on top.</p><label>Total runs<input type="number" min="0" id="nr"></label><label>Matches played (optional)<input type="number" min="0" id="nmt"></label><button data-a="nbsave">Save permanently</button><button class="alt" data-a="x">Cancel</button>`;
+  if(k.t=='bk')b=`<b>Backup all data</b><p class="m">Select all, copy, and keep it somewhere safe. The Android app can restore the same text.</p><textarea id="bt" readonly>${esc(backup())}</textarea><button data-a="copy">Copy</button><button class="alt" data-a="x">Close</button>`;
+  if(k.t=='rs')b=`<b>Restore from backup</b><p class="m">Paste a backup from this page or the Android app. Existing data is kept; only new players and matches are added. A bad backup changes nothing.</p><textarea id="rt"></textarea><button data-a="rsgo">Restore</button><button class="alt" data-a="x">Cancel</button>`;
+  return `<div class="ov"><div class="box" role="dialog" aria-modal="true">${b}</div></div>`}
+
+function render(){
+  const m=S.mid&&D.matches.find(x=>x.id==S.mid);
+  const body=m?vMatch(m):[vPlay,vPlayers,vStats,vHist][S.tab]();
+  $('app').innerHTML=(S.msg?`<div class="box ok" role="status">${esc(S.msg)}</div>`:'')+body+vModal()+(m?'':`<nav>${['🏏 Play','👥 Players','📊 Stats','📜 History'].map((l,i)=>`<button class="${S.tab==i?'on':''}" data-a="tab" data-i="${i}">${l}</button>`).join('')}</nav>`);
+}
+
+/* ---- actions ---- */
+function act(a,t){
+  S.msg='';const m=S.mid&&D.matches.find(x=>x.id==S.mid),d=t.dataset;
+  if(a=='tab'){S.tab=+d.i;S.mid=null}
+  else if(a=='stab')S.st=+d.i;
+  else if(a=='back'){S.mid=null}
+  else if(a=='open'){S.mid=d.id}
+  else if(a=='x')S.modal=null;
+  else if(a=='addp'){const n=$('pn').value.trim();if(n){const e=D.players.find(p=>p.n.toLowerCase()==n.toLowerCase());if(e){if($('pc').checked)e.c=true}else D.players.push({id:uid(),n,c:$('pc').checked});save()}}
+  else if(a=='com'){const p=P(d.id);p.c=!p.c;save()}
+  else if(a=='delp'){const id=d.id,used=D.matches.some(x=>x.lineup.some(l=>l.includes(id)));if(used)S.msg='That player is in a match and can’t be deleted.';else{D.players=D.players.filter(p=>p.id!=id);save()}}
+  else if(a=='nb')S.modal={t:'nb',id:d.id};
+  else if(a=='nbsave'){const p=P(S.modal.id),r=parseInt($('nr').value,10);if(p&&!p.op&&r>=0){p.op=Object.fromEntries(OPK.map(k=>[k,0]));p.op.runs=r;p.op.m=parseInt($('nmt').value,10)||0;save();S.modal=null;S.msg='Saved '+r+' notebook runs for '+p.n+'.'}}
+  else if(a=='bk')S.modal={t:'bk'};
+  else if(a=='copy'){const e=$('bt');e.select();try{navigator.clipboard.writeText(e.value)}catch(x){}S.msg='Selected. Copy it if it didn’t copy automatically.'}
+  else if(a=='rs')S.modal={t:'rs'};
+  else if(a=='rsgo'){try{const n=restore($('rt').value);S.modal=null;S.msg=n?`Restored ${n} new match${n==1?'':'es'}.`:'Restore complete (no new matches).'}catch(e){S.msg='That is not a valid backup. Nothing was changed.'}}
+  else if(a=='delm'){if(S.del==d.id){D.matches=D.matches.filter(x=>x.id!=d.id);S.del=null;save()}else S.del=d.id}
+  else if(a=='start'){const u=S.su,A=[],B=[],C=[];
+    for(const p of D.players){const v=u.as[p.id]??(p.c?'C':'');if(v=='A')A.push(p.id);if(v=='B')B.push(p.id);if(v=='C')C.push(p.id)}
+    const ov=parseInt(u.ov,10),mw=parseInt(u.mw,10);
+    if(A.length+C.length<1||B.length+C.length<1||A.length+B.length+C.length<2)S.msg='Each team needs at least one player.';
+    else if(!(ov>0&&mw>0))S.msg='Overs and max wickets must be 1 or more.';
+    else{const f=+u.first,nm=[u.ta.trim()||'Team A',u.tb.trim()||'Team B'],tm=[A,B];
+      const mt={id:uid(),date:Date.now(),overs:ov,maxW:mw,tn:nm,teams:tm,commons:C,first:f,inn:0,lineup:[[...tm[bt(f,0)],...C],[...tm[bt(f,1)],...C]],bowler:'',status:'live',ev:[[],[]]};
+      D.matches.push(mt);save();S.mid=mt.id}}
+  else if(m){
+    if(a=='run')push(m,{k:'r',r:+d.r});else if(a=='wd')push(m,{k:'wd'});
+    else if(a=='wk'){const ty=$('wt').value;push(m,{k:'w',t:ty,f:ty=='catch'?$('wf').value:''})}
+    else if(a=='undo')undo(m);
+    else if(a=='inn2'){m.inn=1;m.bowler='';save()}}
+  render();
+}
+document.addEventListener('click',e=>{const t=e.target.closest('[data-a]');if(t&&!t.disabled)act(t.dataset.a,t)});
+document.addEventListener('input',e=>{const k=e.target.dataset.s;if(k)S.su[k]=e.target.value});
+document.addEventListener('change',e=>{const t=e.target,k=t.dataset.c;if(!k)return;S.msg='';
+  if(k=='bowler'){const m=D.matches.find(x=>x.id==S.mid);if(m){m.bowler=t.value;save()}}
+  else if(k=='first')S.su.first=+t.value;
+  else if(k=='as')S.su.as[t.dataset.id]=t.value;
+  render()});
+render();
+</script>
+</body>
+</html>
