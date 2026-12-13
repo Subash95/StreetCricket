@@ -172,7 +172,7 @@ fun App(st: Store) {
                         if (st.teams.size == 2) stack = listOf("choose") else { st.newTeams(); stack = listOf("teams") }
                     }
                     "tab1" -> PlayersScr(st, pad, openProfile)
-                    "tab2" -> StatsScr(st, pad)
+                    "tab2" -> StatsScr(st, pad, openProfile)
                     "tab3" -> HistScr(st, pad, openMatch)
                     "choose" -> ChooseScr(st, pad,
                         onContinue = { stack = stack + "setup" },
@@ -448,6 +448,7 @@ fun PlayersScr(st: Store, pad: PaddingValues, open: (String) -> Unit) {
     var opt by remember { mutableStateOf("") }
     var imp by remember { mutableStateOf<String?>(null) }
     var bk by remember { mutableStateOf(false) }
+    var qop by remember { mutableStateOf("") }
     Page(pad) {
         Tx("Players", 24, b = true)
         Tx("Your reusable player database. Tap for career stats, long-press for options.", 13, MUT)
@@ -471,6 +472,9 @@ fun PlayersScr(st: Store, pad: PaddingValues, open: (String) -> Unit) {
             Pane {
                 PRow(p.name, if (p.common) "COMMON" else "", onLong = { opt = p.id }, onTap = { open(p.id) }) {}
                 Tx(if (s == null) "No matches yet" else "${s.m} matches · ${s.runs} runs · ${s.wk} wkts", 13, MUT)
+                val nb = p.op
+                if (nb == null) TextButton({ qop = p.id }) { Text("📝 Add notebook runs", color = G) }
+                else Tx("Notebook runs: ${nb.runs} (locked, new runs are added on top)", 12, G)
             }
         }
     }
@@ -515,6 +519,11 @@ fun PlayersScr(st: Store, pad: PaddingValues, open: (String) -> Unit) {
             },
             dismissButton = { TextButton({ imp = null }) { Text("Cancel") } }
         )
+    }
+    if (qop.isNotEmpty()) {
+        val p = st.player(qop)
+        if (p != null) QuickRunsDlg(p.name, onSave = { r, mt -> st.setOpening(p.id, Opening(m = mt, runs = r)); qop = "" }, onClose = { qop = "" })
+        else qop = ""
     }
     if (opt.isNotEmpty()) {
         val p = st.player(opt)
@@ -578,38 +587,69 @@ fun ProfileScr(st: Store, pad: PaddingValues, id: String) {
 }
 
 @Composable
-fun StatsScr(st: Store, pad: PaddingValues) {
+fun StatsScr(st: Store, pad: PaddingValues, open: (String) -> Unit = {}) {
     st.tick
     var tab by remember { mutableIntStateOf(0) }
-    var showG by remember { mutableStateOf(false) }
     val a = remember(st.tick, tab) {
-        val x = agg(if (tab == 0) st.matches.filter { isToday(it.date) } else st.matches, st.nmf)
-        if (tab == 1) st.withOpening(x) else x
+        if (tab == 0) overallAgg(st.matches.filter { isToday(it.date) }, st.nmf, emptyMap(), null)
+        else overallAgg(st.matches, st.nmf, st.ops(), st.gop)
     }
-    val cs = remember(st.tick) { careerStats(st.matches, st.nmf, st.ops()).values.toList() }
+    val csm = remember(st.tick) { careerStats(st.matches, st.nmf, st.ops()) }
+    val cs = remember(st.tick) { csm.values.toList() }
     Page(pad) {
         Tx("Statistics", 24, b = true)
-        Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Btn("Today", Modifier.weight(1f), if (tab == 0) G else BTN, if (tab == 0) DK else TX) { tab = 0 }
-            Btn("All time", Modifier.weight(1f), if (tab == 1) G else BTN, if (tab == 1) DK else TX) { tab = 1 }
+        Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("Today", "All time", "Batting", "Bowling").forEachIndexed { i, l ->
+                Btn(l, Modifier.weight(1f), if (tab == i) G else BTN, if (tab == i) DK else TX, p = 10) { tab = i }
+            }
         }
-        Tiles(listOf(
-            (if (tab == 0) "Matches today" else "Matches played") to a.matches.toString(),
-            "Total runs" to a.runs.toString(), "Total wickets" to a.wk.toString(), "Total wides" to a.wides.toString(),
-            "Highest score" to (if (a.hsR > 0 || a.matches > 0) "${a.hsR} (${a.hsN})" else "—"),
-            "Best bowling" to (if (a.bw > 0) "${a.bw}/${a.bR} (${a.bN})" else "—"),
-            "Fours" to a.fours.toString(), "Sixes" to a.sixes.toString()
-        ))
-        if (tab == 1 && st.gop == null) {
-            Btn("📝 Enter overall opening totals (one time)", Modifier.fillMaxWidth()) { showG = true }
-            Spacer(Modifier.height(10.dp))
+        if (tab <= 1) {
+            Tiles(listOf(
+                (if (tab == 0) "Matches today" else "Matches played") to a.matches.toString(),
+                "Total runs" to a.runs.toString(), "Total wickets" to a.wk.toString(), "Total wides" to a.wides.toString(),
+                "Highest score" to (if (a.hsR > 0 || a.matches > 0) "${a.hsR} (${a.hsN})" else "—"),
+                "Best bowling" to (if (a.bw > 0) "${a.bw}/${a.bR} (${a.bN})" else "—"),
+                "Fours" to a.fours.toString(), "Sixes" to a.sixes.toString()
+            ))
         }
-        if (showG) GlobalOpDlg(onSave = { m, w -> st.setGop(m, w); showG = false }, onClose = { showG = false })
         if (tab == 1) {
             Tx("TOP RUN SCORERS", 13, MUT, true); Spacer(Modifier.height(6.dp))
             Pane { cs.sortedByDescending { it.runs }.take(5).filter { it.runs > 0 }.forEach { PRow(st.name(it.id)) { Tx("${it.runs}  ·  ${it.m} matches", 14, G, true) } } }
             Tx("TOP WICKET TAKERS", 13, MUT, true); Spacer(Modifier.height(6.dp))
             Pane { cs.sortedByDescending { it.wk }.take(5).filter { it.wk > 0 }.forEach { PRow(st.name(it.id)) { Tx("${it.wk}  ·  ${it.m} matches", 14, AMB, true) } } }
+        }
+        if (tab == 2) {
+            Tx("BATTING LEADERBOARD", 13, MUT, true)
+            Tx("All players ranked by total career runs (notebook totals + recorded matches). Updates automatically.", 12, MUT)
+            Spacer(Modifier.height(8.dp))
+            val rows = battingBoard(st.players.map { it.id }, csm, st.nmf)
+            if (rows.isEmpty()) Tx("No players yet.", 14, MUT)
+            rows.forEach { r ->
+                val s = r.s
+                Pane {
+                    PRow("${r.rank}.  ${st.name(s.id)}", onTap = { open(s.id) }) { Tx("${s.runs}", 20, G, true) }
+                    st.player(s.id)?.op?.let { Tx("Notebook ${it.runs} + new ${s.runs - it.runs}", 12, G) }
+                    Tx("${s.m} matches · ${s.inns} inns · HS ${s.hs} · Avg " +
+                        (if (s.outs > 0) "%.1f".format(s.runs.toDouble() / s.outs) else if (s.runs > 0) "${s.runs}*" else "—") +
+                        " · SR " + (if (s.balls > 0) "%.1f".format(s.runs * 100.0 / s.balls) else "—"), 12, MUT)
+                }
+            }
+        }
+        if (tab == 3) {
+            Tx("BOWLING LEADERBOARD", 13, MUT, true)
+            Tx("All players ranked by total wickets (fewer runs conceded breaks ties). Bowling stats start from recorded matches.", 12, MUT)
+            Spacer(Modifier.height(8.dp))
+            val rows = bowlingBoard(st.players.map { it.id }, csm, st.nmf)
+            if (rows.isEmpty()) Tx("No players yet.", 14, MUT)
+            rows.forEach { r ->
+                val s = r.s
+                Pane {
+                    PRow("${r.rank}.  ${st.name(s.id)}", onTap = { open(s.id) }) { Tx("${s.wk}", 20, AMB, true) }
+                    Tx("${s.m} matches · ${ovs(s.bballs)} ov · ${s.bruns} runs · Best " +
+                        (if (s.bestW >= 0) "${s.bestW}/${s.bestR}" else "—") +
+                        " · Econ " + (if (s.bballs > 0) "%.1f".format(s.bruns * 6.0 / s.bballs) else "—"), 12, MUT)
+                }
+            }
         }
     }
 }
@@ -905,24 +945,22 @@ fun OpeningDlg(name: String, onSave: (Opening) -> Unit, onClose: () -> Unit) {
 }
 
 @Composable
-fun GlobalOpDlg(onSave: (Int, Int) -> Unit, onClose: () -> Unit) {
+fun QuickRunsDlg(name: String, onSave: (Int, Int) -> Unit, onClose: () -> Unit) {
+    var r by remember { mutableStateOf("") }
     var m by remember { mutableStateOf("") }
-    var w by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onClose, containerColor = CARD,
-        title = { Tx("Overall opening totals", 17, b = true) },
+        title = { Tx("Notebook runs · $name", 17, b = true) },
         text = {
             Column {
-                Tx("One-time entry. Runs, wickets, fours and sixes come from the players' previous stats. Cannot be edited later.", 13, MUT)
+                Tx("One-time entry of this player's career runs from your notebook. It cannot be edited afterwards; runs from new matches are added on top.", 13, MUT)
+                OutlinedTextField(r, { r = it.filter { c -> c.isDigit() } }, Modifier.fillMaxWidth().padding(top = 8.dp),
+                    label = { Text("Total runs") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                 OutlinedTextField(m, { m = it.filter { c -> c.isDigit() } }, Modifier.fillMaxWidth().padding(top = 8.dp),
-                    label = { Text("Matches played before the app") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                OutlinedTextField(w, { w = it.filter { c -> c.isDigit() } }, Modifier.fillMaxWidth().padding(top = 8.dp),
-                    label = { Text("Wides before the app") }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    label = { Text("Matches played (optional)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(m.toIntOrNull() ?: 0, w.toIntOrNull() ?: 0) }) { Text("Save permanently") } },
+        confirmButton = { TextButton(enabled = r.isNotEmpty(), onClick = { onSave(r.toIntOrNull() ?: 0, m.toIntOrNull() ?: 0) }) { Text("Save permanently") } },
         dismissButton = { TextButton(onClose) { Text("Cancel") } }
     )
 }

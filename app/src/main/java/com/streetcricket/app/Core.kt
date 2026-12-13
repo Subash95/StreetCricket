@@ -207,3 +207,51 @@ fun agg(ms: List<Match>, nm: (String) -> String): Agg {
     }
     return a
 }
+
+/* ---------- leaderboards & overall totals ---------- */
+class RankRow(val rank: Int, val s: PStat)
+
+private fun ranked(sorted: List<PStat>, same: (PStat, PStat) -> Boolean): List<RankRow> {
+    val out = ArrayList<RankRow>(sorted.size)
+    for ((i, s) in sorted.withIndex()) out.add(RankRow(if (i > 0 && same(sorted[i - 1], s)) out[i - 1].rank else i + 1, s))
+    return out
+}
+
+/** All players ranked by total career runs (opening notebook runs + every recorded match). Equal runs share a rank. */
+fun battingBoard(ids: List<String>, cs: Map<String, PStat>, nm: (String) -> String): List<RankRow> =
+    ranked(
+        ids.map { cs[it] ?: PStat(it) }
+            .sortedWith(compareByDescending<PStat> { it.runs }.thenBy { nm(it.id).lowercase() })
+    ) { a, b -> a.runs == b.runs }
+
+private fun hasBowled(s: PStat) = s.bballs > 0 || s.wk > 0 || s.bruns > 0
+
+/** All players ranked by total wickets; ties broken by fewer runs conceded (players who never bowled come last). */
+fun bowlingBoard(ids: List<String>, cs: Map<String, PStat>, nm: (String) -> String): List<RankRow> =
+    ranked(
+        ids.map { cs[it] ?: PStat(it) }
+            .sortedWith(
+                compareByDescending<PStat> { it.wk }
+                    .thenByDescending { hasBowled(it) }
+                    .thenBy { it.bruns }
+                    .thenBy { nm(it.id).lowercase() }
+            )
+    ) { a, b -> a.wk == b.wk && hasBowled(a) == hasBowled(b) && a.bruns == b.bruns }
+
+/**
+ * Overall totals built from the per-player career records, so a common player is never counted twice
+ * and the tiles always agree with the leaderboards. Wides and match count come from the scorecards
+ * (plus the legacy one-time overall totals, if they were entered in an earlier version).
+ */
+fun overallAgg(ms: List<Match>, nm: (String) -> String, ops: Map<String, Opening>, gop: Pair<Int, Int>?): Agg {
+    val a = agg(ms, nm)
+    val r = Agg()
+    r.matches = a.matches + (gop?.first ?: 0)
+    r.wides = a.wides + (gop?.second ?: 0)
+    for (s in careerStats(ms, nm, ops).values) {
+        r.runs += s.runs; r.wk += s.wk; r.fours += s.fours; r.sixes += s.sixes
+        if (s.hs > r.hsR) { r.hsR = s.hs; r.hsN = nm(s.id) }
+        if (s.bestW > 0 && (s.bestW > r.bw || (s.bestW == r.bw && s.bestR < r.bR))) { r.bw = s.bestW; r.bR = s.bestR; r.bN = nm(s.id) }
+    }
+    return r
+}

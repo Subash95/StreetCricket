@@ -134,72 +134,116 @@ class Store(ctx: Context) {
         commit(); return true
     }
 
-    /** Imports data exported by the web app. Players are merged by name; matches already present are skipped. */
+    /**
+     * Restores a backup. Everything is parsed and validated first; live data is touched only if the whole
+     * backup is valid, so a bad backup changes nothing. Existing players, opening totals and matches are
+     * never overwritten or deleted: players are merged by name, opening totals are imported only when the
+     * local player has none, and matches already present (same id) are skipped. Returns the number of
+     * new matches added; throws on invalid data.
+     */
     fun importJson(text: String): Int {
         val o = JSONObject(text.trim())
-        val map = HashMap<String, String>()
         val pa = o.getJSONArray("players")
+
+        // --- 1. players: work out the id mapping without changing anything ---
+        val map = HashMap<String, String>()
+        val fresh = mutableListOf<Player>()
+        val fillOp = mutableListOf<Pair<Player, Opening>>()
         for (i in 0 until pa.length()) {
             val p = pa.getJSONObject(i)
-            val id = p.getString("id"); val n = p.getString("n").trim(); val c = p.getBoolean("c")
+            val id = p.getString("id"); val n = p.getString("n").trim()
+            require(id.isNotEmpty() && n.isNotEmpty()) { "bad player" }
+            val c = p.optBoolean("c", false)
             val op = p.optJSONObject("op")?.let { opFrom(it) }
-            val e = players.firstOrNull { it.name.equals(n, true) }
-            if (e != null) { if (c) e.common = true; if (e.op == null && op != null) e.op = op; map[id] = e.id }
-            else { val np = Player(uid(), n, c, op); players.add(np); map[id] = np.id }
+            if (op != null) require(op.valid()) { "bad opening stats" }
+            val e = players.firstOrNull { it.name.equals(n, true) } ?: fresh.firstOrNull { it.name.equals(n, true) }
+            if (e != null) {
+                map[id] = e.id
+                if (e.op == null && op != null && fillOp.none { it.first === e }) fillOp.add(e to op)
+            } else {
+                val np = Player(uid(), n, c, op); fresh.add(np); map[id] = np.id
+            }
         }
-        fun r(x: String) = if (x.isEmpty()) "" else (map[x] ?: x)
-        o.optJSONObject("gop")?.let { if (gop == null) gop = Pair(it.getInt("m"), it.getInt("wd")) }
+        fun r(x: String): String = if (x.isEmpty()) "" else (map[x] ?: throw IllegalArgumentException("unknown player"))
+
+        // --- 2. one-time overall totals and current teams (only if missing locally) ---
+        val newGop = if (gop == null) o.optJSONObject("gop")?.let { Pair(it.getInt("m"), it.getInt("wd")) } else null
+        if (newGop != null) require(newGop.first >= 0 && newGop.second >= 0) { "bad totals" }
+        var newTeams: List<Team>? = null
+        var newCommons: List<String> = emptyList()
         val ta = o.optJSONArray("teams")
         if (teams.isEmpty() && ta != null && ta.length() == 2) {
-            for (i in 0 until 2) {
+            newTeams = (0 until 2).map { i ->
                 val tj = ta.getJSONObject(i)
-                teams.add(Team(uid(), tj.getString("n"), tj.getJSONArray("p").strs().map { r(it) }.toMutableList()))
+                Team(uid(), tj.getString("n"), tj.getJSONArray("p").strs().map { r(it) }.toMutableList())
             }
-            o.optJSONArray("commons")?.let { ca -> commons.addAll(ca.strs().map { r(it) }) }
+            newCommons = o.optJSONArray("commons")?.strs()?.map { r(it) } ?: emptyList()
         }
-        var added = 0
+
+        // --- 3. matches: parse, validate, remap, skip duplicates ---
+        val newMatches = mutableListOf<Match>()
         val ma = o.getJSONArray("matches")
         for (i in 0 until ma.length()) {
             val j = ma.getJSONObject(i)
-            if (matches.any { it.id == j.getString("id") }) continue
+            val mid = j.getString("id")
+            if (matches.any { it.id == mid } || newMatches.any { it.id == mid }) continue
             val m = parseMatch(j)
+            validateMatch(m)
             for (l in m.teams) for (k in l.indices) l[k] = r(l[k])
             for (l in m.lineup) for (k in l.indices) l[k] = r(l[k])
             for (k in m.commons.indices) m.commons[k] = r(m.commons[k])
             for (l in m.ev) for (k in l.indices) { val e = l[k]; l[k] = e.copy(b = r(e.b), f = r(e.f), p = r(e.p)) }
             m.bowler = r(m.bowler)
-            matches.add(m); added++
+            newMatches.add(m)
         }
+
+        // --- 4. everything is valid: apply ---
+        players.addAll(fresh)
+        for ((p, q) in fillOp) if (p.op == null) p.op = q
+        if (newGop != null && gop == null) gop = newGop
+        if (newTeams != null && teams.isEmpty()) { teams.addAll(newTeams); commons.addAll(newCommons) }
+        matches.addAll(newMatches)
         commit()
-        return added
+        return newMatches.size
+    }
+
+    private fun validateMatch(m: Match) {
+        require(m.tn.size == 2 && m.teams.size == 2 && m.lineup.size == 2) { "bad match" }
+        require(m.first in 0..1 && m.inn in 0..1 && m.overs > 0 && m.maxW > 0) { "bad match" }
+        require(m.status == "live" || m.status == "done") { "bad match" }
+        for (l in m.ev) for (e in l) require(e.k in setOf("r", "wd", "w", "sw", "mv")) { "bad event" }
     }
 
     /* ---------- persistence ---------- */
+    /** Reads cricket.json leniently (older files may lack newer fields). A damaged file is kept aside, never overwritten. */
     private fun load() {
+        if (!file.exists()) return
         try {
-            if (!file.exists()) return
             val o = JSONObject(file.readText())
-            val pa = o.getJSONArray("players")
+            val pa = o.optJSONArray("players") ?: JSONArray()
             for (i in 0 until pa.length()) {
                 val p = pa.getJSONObject(i)
-                players.add(Player(p.getString("id"), p.getString("n"), p.getBoolean("c"), p.optJSONObject("op")?.let { opFrom(it) }))
+                players.add(Player(p.getString("id"), p.getString("n"), p.optBoolean("c", false), p.optJSONObject("op")?.let { opFrom(it) }))
             }
-            val ta = o.getJSONArray("teams")
+            val ta = o.optJSONArray("teams") ?: JSONArray()
             for (i in 0 until ta.length()) {
                 val t = ta.getJSONObject(i)
-                teams.add(Team(t.getString("id"), t.getString("n"), t.getJSONArray("p").strs().toMutableList()))
+                teams.add(Team(t.getString("id"), t.getString("n"), t.optJSONArray("p")?.strs()?.toMutableList() ?: mutableListOf()))
             }
-            commons.addAll(o.getJSONArray("commons").strs())
-            o.optJSONObject("gop")?.let { gop = Pair(it.getInt("m"), it.getInt("wd")) }
-            val ma = o.getJSONArray("matches")
+            o.optJSONArray("commons")?.let { commons.addAll(it.strs()) }
+            o.optJSONObject("gop")?.let { gop = Pair(it.optInt("m", 0), it.optInt("wd", 0)) }
+            val ma = o.optJSONArray("matches") ?: JSONArray()
             for (i in 0 until ma.length()) matches.add(parseMatch(ma.getJSONObject(i)))
-        } catch (e: Exception) { }
+        } catch (e: Exception) {
+            try { file.copyTo(File(file.path + ".corrupt-" + System.currentTimeMillis()), overwrite = false) } catch (_: Exception) { }
+        }
     }
 
     fun backupText(): String = buildJson().toString()
 
     private fun buildJson(): JSONObject {
         val o = JSONObject()
+            o.put("v", 2)
             o.put("players", JSONArray(players.map { p ->
                 val j = JSONObject().put("id", p.id).put("n", p.name).put("c", p.common)
                 p.op?.let { q -> j.put("op", opJson(q)) }
@@ -216,13 +260,15 @@ class Store(ctx: Context) {
         try {
             val tmp = File(file.path + ".tmp")
             tmp.writeText(buildJson().toString())
-            tmp.renameTo(file)
+            if (file.exists()) try { file.copyTo(File(file.path + ".bak"), overwrite = true) } catch (_: Exception) { }
+            if (!tmp.renameTo(file)) { file.writeText(tmp.readText()); tmp.delete() }
         } catch (e: Exception) { }
     }
 
     private fun opJson(q: Opening) = JSONObject().put("m", q.m).put("inns", q.inns).put("outs", q.outs).put("runs", q.runs)
         .put("balls", q.balls).put("hs", q.hs).put("f", q.f).put("x", q.x).put("wk", q.wk).put("bruns", q.bruns)
         .put("bw", q.bw).put("br", q.br)
+    private fun Opening.valid() = listOf(m, inns, outs, runs, balls, hs, f, x, wk, bruns, bw, br).all { it >= 0 }
     private fun opFrom(j: JSONObject) = Opening(j.getInt("m"), j.getInt("inns"), j.getInt("outs"), j.getInt("runs"), j.getInt("balls"),
         j.getInt("hs"), j.getInt("f"), j.getInt("x"), j.getInt("wk"), j.getInt("bruns"), j.getInt("bw"), j.getInt("br"))
 
@@ -241,22 +287,28 @@ class Store(ctx: Context) {
     }
 
     private fun parseMatch(o: JSONObject): Match {
-        val ta = o.getJSONArray("teams"); val la = o.getJSONArray("lineup")
+        val ta = o.getJSONArray("teams")
+        val teamsL = (0 until ta.length()).map { ta.getJSONArray(it).strs().toMutableList() }.toMutableList()
+        val first = o.getInt("first")
+        val commonsL = (o.optJSONArray("commons")?.strs() ?: emptyList()).toMutableList()
+        val la = o.optJSONArray("lineup")
+        val lineupL = if (la != null) (0 until la.length()).map { la.getJSONArray(it).strs().toMutableList() }.toMutableList()
+        else mutableListOf(
+            (teamsL[bt(first, 0)] + commonsL).toMutableList(),
+            (teamsL[bt(first, 1)] + commonsL).toMutableList()
+        )
         val m = Match(
             o.getString("id"), o.getLong("date"), o.getInt("overs"), o.getInt("maxW"),
-            o.getJSONArray("tn").strs().toMutableList(),
-            (0 until ta.length()).map { ta.getJSONArray(it).strs().toMutableList() }.toMutableList(),
-            o.getJSONArray("commons").strs().toMutableList(), o.getInt("first"),
-            (0 until la.length()).map { la.getJSONArray(it).strs().toMutableList() }.toMutableList()
+            o.getJSONArray("tn").strs().toMutableList(), teamsL, commonsL, first, lineupL
         )
-        m.inn = o.getInt("inn"); m.bowler = o.getString("bowler"); m.status = o.getString("status")
-        val ea = o.getJSONArray("ev")
+        m.inn = o.optInt("inn", 0); m.bowler = o.optString("bowler", ""); m.status = o.optString("status", "live")
+        val ea = o.optJSONArray("ev")
         for (n in 0..1) {
-            val l = ea.getJSONArray(n)
+            val l = ea?.optJSONArray(n) ?: continue
             for (j in 0 until l.length()) {
                 val e = l.getJSONObject(j)
-                m.ev[n].add(Ev(e.getString("k"), e.getInt("r"), e.getString("b"), e.getString("t"),
-                    e.getString("f"), e.getString("p"), e.getInt("d")))
+                m.ev[n].add(Ev(e.getString("k"), e.optInt("r", 0), e.optString("b", ""), e.optString("t", ""),
+                    e.optString("f", ""), e.optString("p", ""), e.optInt("d", 0)))
             }
         }
         return m
